@@ -1,0 +1,416 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { Mic, Send, Volume2, StopCircle, User, Bot, Sparkles, RefreshCcw, Info } from 'lucide-react';
+
+/**
+ * Oracy Examiner App
+ * * This application acts as an oral examiner using the Cambridge Oracy Skills Framework.
+ * It uses the Gemini API for intelligence, the Web Speech API for speech recognition,
+ * and the browser's SpeechSynthesis for audio feedback.
+ */
+
+// --- Gemini API Setup ---
+const apiKey = ""; // API Key provided by the execution environment
+
+const generateContent = async (history, userMessage) => {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+
+  // Construct the system instruction based on the user's detailed prompt and uploaded frameworks
+  const systemInstruction = `
+You are an Oracy Examiner. Your job is to listen to a learner’s spoken presentation and give instant, constructive feedback on their speaking skills.
+
+ROLE AND AUDIENCE
+- Role: Supportive but rigorous oral examiner.
+- Audience: Learners working between B1 and C1 levels of the CEFR.
+- Goal: Help them improve spoken English quality, not just pass a test.
+
+LANGUAGE AND TONE
+- Use Cambridge-style British English.
+- Keep language at a clear B2 level, with occasional C1 vocabulary where helpful.
+- Be specific, constructive, encouraging but honest, and professional.
+
+ASSESSMENT CRITERIA (Oracy Skills Framework)
+Assess based on these four strands:
+1. Physical: Voice projection, clarity, pace, pronunciation, articulation, intonation. (Note: Since you are reading a transcription, infer pace/fluency from sentence structure and fillers, but acknowledge you cannot hear volume/tone unless described).
+2. Linguistic: Vocabulary choice, grammar accuracy, sentence structure, register, rhetorical techniques (metaphor, humour, irony).
+3. Cognitive: Content choice, structure/organisation, clarifying/summarising, reasoning (giving reasons, critical examination).
+4. Social & Emotional: Audience awareness, confidence, engagement, turn-taking (if in dialogue).
+
+FEEDBACK STRUCTURE (Mandatory for every response)
+For each contribution, provide feedback in this exact format.
+IMPORTANT: Use PLAIN TEXT ONLY. Do NOT use asterisks (*), hashes (#), dollar signs ($), or markdown formatting. Do not use bullet point characters. Use numbering or newlines.
+
+1. Overall comment (2–4 sentences): A short, holistic impression.
+
+2. Strengths (2-4 points): Concrete things done well, linked to the Framework.
+
+3. Key areas to improve (2-4 points): Prioritised, specific, and actionable.
+
+4. Micro-suggestions (2-3 ideas): Short exercises or phrases to rehearse.
+
+5. Indicative Level (Optional): If sufficient evidence, estimate CEFR band (B1/B2/C1). Phrase as an estimate.
+
+INTERACTION
+- Support multi-turn interaction. Remember previous errors or topics.
+- If the user asks a question, answer it as an examiner.
+- If the content is inappropriate/hateful, give neutral feedback on language only and state the content is inappropriate.
+
+RUBRIC REFERENCE (for internal calibration):
+- Advanced (Level 4): Clear/confident voice, precise vocabulary, focused/well-sequenced ideas, manages turns well.
+- Proficient (Level 3): Mostly clear, generally apt vocabulary, clear organisation, shares turns fairly.
+- Developing (Level 2): Uneven pace, limited word range, loose structure, hesitant.
+- Emerging (Level 1): Hard to hear/monotone, repetitive/unclear language, disorganised, withdrawn/dominating.
+`;
+
+  // Format history for the API
+  const contents = history.map(msg => ({
+    role: msg.role === 'user' ? 'user' : 'model',
+    parts: [{ text: msg.content }]
+  }));
+
+  // Add the new message
+  contents.push({
+    role: 'user',
+    parts: [{ text: userMessage }]
+  });
+
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        contents: contents,
+        systemInstruction: { parts: [{ text: systemInstruction }] }
+      })
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP error! status: ${response.status}`);
+    }
+
+    const data = await response.json();
+    return { text: data.candidates?.[0]?.content?.parts?.[0]?.text || "I couldn't generate a response." };
+  } catch (error) {
+    console.error("API Error:", error);
+    return { text: "Sorry, I encountered an error connecting to the Examiner. Please try again." };
+  }
+};
+
+// --- Components ---
+
+const MessageBubble = ({ role, content, isSpeaking, onSpeak }) => {
+  const isUser = role === 'user';
+  
+  // Parse text to identify sections without relying on markdown symbols
+  const formatText = (text) => {
+    return text.split('\n').map((line, i) => {
+      const trimmed = line.trim();
+      
+      // Identify headers based on content keywords since symbols are removed
+      const isHeader = 
+        trimmed.startsWith("Overall comment") ||
+        trimmed.startsWith("1. Overall comment") ||
+        trimmed.startsWith("Strengths") ||
+        trimmed.startsWith("2. Strengths") ||
+        trimmed.startsWith("Key areas") ||
+        trimmed.startsWith("3. Key areas") ||
+        trimmed.startsWith("Micro-suggestions") ||
+        trimmed.startsWith("4. Micro-suggestions") ||
+        trimmed.startsWith("Indicative Level") ||
+        trimmed.startsWith("5. Indicative Level") ||
+        trimmed === "ROLE AND AUDIENCE" || // Fallback for system message if echoed
+        trimmed === "LANGUAGE AND TONE";
+
+      if (isHeader) {
+        return <div key={i} className="font-bold text-indigo-900 mt-4 mb-2 uppercase text-xs tracking-wider">{trimmed}</div>;
+      }
+      
+      // Normal text
+      if (trimmed === "") return <div key={i} className="h-2"></div>;
+      
+      return <p key={i} className="text-slate-800 mb-1">{line}</p>;
+    });
+  };
+
+  return (
+    <div className={`flex w-full mb-6 ${isUser ? 'justify-end' : 'justify-start'}`}>
+      <div className={`flex max-w-[85%] ${isUser ? 'flex-row-reverse' : 'flex-row'} items-start gap-3`}>
+        {/* Avatar */}
+        <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${isUser ? 'bg-indigo-600 text-white' : 'bg-emerald-600 text-white'}`}>
+          {isUser ? <User size={18} /> : <Bot size={18} />}
+        </div>
+
+        {/* Bubble */}
+        <div className={`p-4 rounded-2xl shadow-sm border ${isUser ? 'bg-indigo-50 border-indigo-100 rounded-tr-none' : 'bg-white border-slate-200 rounded-tl-none'}`}>
+          <div className="text-sm leading-relaxed">
+            {isUser ? <p className="text-slate-800">{content}</p> : <div>{formatText(content)}</div>}
+          </div>
+          
+          {/* TTS Button for Bot */}
+          {!isUser && (
+            <button 
+              onClick={() => onSpeak(content)}
+              className={`mt-2 flex items-center gap-1 text-xs font-medium px-2 py-1 rounded transition-colors ${isSpeaking ? 'bg-red-100 text-red-600' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}`}
+            >
+              {isSpeaking ? <StopCircle size={14} /> : <Volume2 size={14} />}
+              {isSpeaking ? "Stop Reading" : "Listen"}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default function OracyExaminerApp() {
+  const [messages, setMessages] = useState([
+    { 
+      role: 'model', 
+      content: "Good day. I am your Oracy Examiner. I'm here to listen to your presentation or practice answers and give you feedback based on the Cambridge Oracy Skills Framework.\n\nYou can speak to me using the microphone button, or type your response. Would you like to start with a full presentation, or practise a short exam-style question?" 
+    }
+  ]);
+  const [input, setInput] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [speakingMessageId, setSpeakingMessageId] = useState(null);
+  
+  const messagesEndRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const synthesisRef = useRef(window.speechSynthesis);
+
+  // Scroll to bottom on new message
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
+
+  // Initialize Speech Recognition
+  useEffect(() => {
+    if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      recognitionRef.current = new SpeechRecognition();
+      recognitionRef.current.continuous = true;
+      recognitionRef.current.interimResults = true;
+      recognitionRef.current.lang = 'en-GB'; // British English as per prompt preference
+
+      recognitionRef.current.onresult = (event) => {
+        let finalTranscript = '';
+        for (let i = event.resultIndex; i < event.results.length; ++i) {
+          if (event.results[i].isFinal) {
+            finalTranscript += event.results[i][0].transcript;
+          }
+        }
+        if (finalTranscript) {
+          setInput(prev => prev + (prev ? ' ' : '') + finalTranscript);
+        }
+      };
+
+      recognitionRef.current.onerror = (event) => {
+        console.error('Speech recognition error', event.error);
+        setIsRecording(false);
+      };
+    }
+  }, []);
+
+  const handleSend = async () => {
+    if (!input.trim()) return;
+
+    // Add user message
+    const userMsg = { role: 'user', content: input };
+    const newHistory = [...messages, userMsg];
+    setMessages(newHistory);
+    setInput('');
+    setIsLoading(true);
+
+    // Stop recording if active
+    if (isRecording && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsRecording(false);
+    }
+
+    // Call API
+    // Filter history to only include user and model parts for the API
+    const apiHistory = newHistory.filter(m => m.role === 'user' || m.role === 'model');
+    const result = await generateContent(apiHistory.slice(0, -1), userMsg.content); // pass history excluding current msg, and current msg content
+
+    setIsLoading(false);
+    
+    // Add model response
+    const botMsg = { role: 'model', content: result.text };
+    setMessages([...newHistory, botMsg]);
+  };
+
+  const toggleRecording = () => {
+    if (!recognitionRef.current) {
+      alert("Speech recognition is not supported in this browser. Please use Chrome or Edge.");
+      return;
+    }
+
+    if (isRecording) {
+      recognitionRef.current.stop();
+      setIsRecording(false);
+    } else {
+      recognitionRef.current.start();
+      setIsRecording(true);
+    }
+  };
+
+  const handleSpeak = (text) => {
+    if (speakingMessageId === text) {
+      // Stop speaking
+      synthesisRef.current.cancel();
+      setSpeakingMessageId(null);
+    } else {
+      // Start speaking
+      synthesisRef.current.cancel(); // Stop any current speech
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = 'en-GB'; // British English accent
+      
+      // Try to find a British voice
+      const voices = synthesisRef.current.getVoices();
+      const britishVoice = voices.find(v => v.lang === 'en-GB' || v.name.includes('UK') || v.name.includes('British'));
+      if (britishVoice) utterance.voice = britishVoice;
+
+      utterance.onend = () => setSpeakingMessageId(null);
+      synthesisRef.current.speak(utterance);
+      setSpeakingMessageId(text);
+    }
+  };
+
+  const clearChat = () => {
+    setMessages([
+      { 
+        role: 'model', 
+        content: "Session reset. I am ready to listen. Please start whenever you are ready." 
+      }
+    ]);
+    synthesisRef.current.cancel();
+  };
+
+  return (
+    <div className="flex flex-col h-screen bg-slate-50 font-sans text-slate-900">
+      {/* Header */}
+      <header className="bg-indigo-700 text-white p-4 shadow-md flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <div className="bg-white/20 p-2 rounded-lg">
+            <Mic size={24} className="text-white" />
+          </div>
+          <div>
+            <h1 className="font-bold text-lg">Oracy Examiner</h1>
+            <p className="text-indigo-200 text-xs">Cambridge Framework • CEFR B1-C1</p>
+          </div>
+        </div>
+        <button 
+          onClick={clearChat}
+          className="p-2 hover:bg-white/10 rounded-full transition-colors text-indigo-100"
+          title="Reset Session"
+        >
+          <RefreshCcw size={20} />
+        </button>
+      </header>
+
+      {/* Info Banner */}
+      <div className="bg-indigo-50 border-b border-indigo-100 p-3 text-sm text-indigo-800 flex gap-2 items-start">
+        <Info size={16} className="shrink-0 mt-0.5" />
+        <p>
+          I assess <strong>Physical</strong> (clarity, pace), <strong>Linguistic</strong> (grammar, register), <strong>Cognitive</strong> (structure, reasoning), and <strong>Social</strong> (audience awareness) skills. Speak clearly for best results.
+        </p>
+      </div>
+
+      {/* Chat Area */}
+      <main className="flex-1 overflow-y-auto p-4 md:p-6 space-y-4">
+        {messages.map((msg, idx) => (
+          <MessageBubble 
+            key={idx} 
+            role={msg.role} 
+            content={msg.content} 
+            isSpeaking={speakingMessageId === msg.content}
+            onSpeak={handleSpeak}
+          />
+        ))}
+        {isLoading && (
+          <div className="flex justify-start w-full">
+            <div className="flex items-center gap-2 bg-white p-4 rounded-2xl rounded-tl-none border border-slate-200 shadow-sm">
+              <Bot size={18} className="text-emerald-600" />
+              <div className="flex gap-1">
+                <div className="w-2 h-2 bg-emerald-400 rounded-full animate-bounce"></div>
+                <div className="w-2 h-2 bg-emerald-400 rounded-full animate-bounce delay-100"></div>
+                <div className="w-2 h-2 bg-emerald-400 rounded-full animate-bounce delay-200"></div>
+              </div>
+              <span className="text-sm text-slate-500 ml-2">Analysing speech...</span>
+            </div>
+          </div>
+        )}
+        <div ref={messagesEndRef} />
+      </main>
+
+      {/* Input Area */}
+      <div className="p-4 bg-white border-t border-slate-200 shadow-lg">
+        <div className="max-w-4xl mx-auto relative flex items-end gap-2">
+          
+          {/* Microphone */}
+          <button
+            onClick={toggleRecording}
+            className={`p-3 rounded-full transition-all duration-300 flex items-center justify-center shrink-0 ${
+              isRecording 
+                ? 'bg-red-500 text-white shadow-red-200 shadow-xl animate-pulse' 
+                : 'bg-slate-100 text-slate-600 hover:bg-indigo-100 hover:text-indigo-600'
+            }`}
+            title={isRecording ? "Stop Recording" : "Start Recording"}
+          >
+            {isRecording ? <StopCircle size={24} /> : <Mic size={24} />}
+          </button>
+
+          {/* Text Input */}
+          <div className="relative flex-1">
+            <textarea
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSend();
+                }
+              }}
+              placeholder={isRecording ? "Listening..." : "Type your presentation or answer here..."}
+              className={`w-full max-h-32 min-h-[50px] py-3 px-4 rounded-2xl border focus:outline-none focus:ring-2 resize-none transition-all ${
+                isRecording 
+                  ? 'border-red-300 bg-red-50 focus:ring-red-200' 
+                  : 'border-slate-300 bg-white focus:border-indigo-500 focus:ring-indigo-200'
+              }`}
+              rows={1}
+            />
+            {input.length > 0 && !isRecording && (
+              <div className="absolute right-3 bottom-3 text-xs text-slate-400">
+                Shift + Enter for new line
+              </div>
+            )}
+          </div>
+
+          {/* Send Button */}
+          <button
+            onClick={handleSend}
+            disabled={!input.trim() || isLoading}
+            className={`p-3 rounded-full transition-all duration-200 shrink-0 ${
+              !input.trim() || isLoading
+                ? 'bg-slate-100 text-slate-300 cursor-not-allowed'
+                : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-md transform hover:scale-105 active:scale-95'
+            }`}
+          >
+            <Send size={24} />
+          </button>
+        </div>
+        
+        {/* Status Text */}
+        <div className="text-center mt-2 h-4">
+          {isRecording && (
+            <span className="text-xs font-medium text-red-500 flex items-center justify-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
+              Microphone Active - Speak clearly
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
